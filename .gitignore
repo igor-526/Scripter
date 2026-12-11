@@ -1,0 +1,31 @@
+.idea/
+.dumps/
+*.log
+.DS_Store
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+.venv-*/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+.env
+.env.*
+.vscode/
+
+# QA artifacts и кэши внутри проекта
+/.cache/
+
+.directory
+
+
+# Local IDE and tool settings
+/.claude/settings.local.json
+/.agents/skills/**/credentials.json
+/.mimocode/node_modules
+# Tracked safe callback onboarding inventory only; real env files stay ignored.
+!/.docker-compose/.env.example

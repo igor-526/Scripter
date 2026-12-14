@@ -11,9 +11,11 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.exceptions import ClientError, NotFoundError
+from depends.services import get_script_runs
 from main import app
 from settings import Settings
-from tasks.scripts import run_script_task
+from tasks.script_runs import run_tracked_script
+from tests.fakes import CatalogStore, FakeScriptRuns
 from utils.celery_app import celery_app
 
 SECRET = "private-password-token"
@@ -141,13 +143,19 @@ def test_real_routes(method: str, url: str, status_code: int, detail: str, caplo
 
 @pytest.mark.parametrize("outage", [OperationalError(SECRET), RedisConnectionError(SECRET)])
 def test_real_dispatcher_error(
-    outage: Exception, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    outage: Exception,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    catalog_store: CatalogStore,
 ) -> None:
-    monkeypatch.setattr(run_script_task, "delay", Mock(side_effect=outage))
 
+    monkeypatch.setattr(run_tracked_script, "apply_async", Mock(side_effect=outage))
+    runs = FakeScriptRuns(catalog_store)
+    app.dependency_overrides[get_script_runs] = lambda: runs
     client = TestClient(app)
     script_id = client.get("/scripts").json()[0]["id"]
     response = client.post(f"/scripts/{script_id}/run")
+    app.dependency_overrides.pop(get_script_runs, None)
 
     assert response.status_code == 400
     assert response.json() == {"detail": "Сервис выполнения временно недоступен"}

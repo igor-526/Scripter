@@ -2,6 +2,7 @@ from datetime import datetime
 from pathlib import Path
 from sys import modules
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 from kombu.exceptions import OperationalError
@@ -10,6 +11,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from core.exceptions import ServiceUnavailableError
 from repositories.script_loader import load_script, run_script
 from scripts.base_script import BaseScript
+from tasks.script_runs import run_tracked_script
 from tasks.scripts import run_script_task
 from tests.fakes import script_source
 from utils.script_dispatcher import CeleryScriptDispatcher
@@ -61,38 +63,37 @@ def test_celery_task_propagates_execution_error(monkeypatch: pytest.MonkeyPatch,
     assert caught.value is error
 
 
-def test_dispatcher_publishes_task(monkeypatch: pytest.MonkeyPatch) -> None:
-    publish = Mock(return_value=Mock(id="queued-task-id"))
-    monkeypatch.setattr(run_script_task, "delay", publish)
+def test_dispatcher_publishes_tracked_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    publish = Mock()
+    monkeypatch.setattr(run_tracked_script, "apply_async", publish)
+    task_id = uuid4()
 
-    task_id = CeleryScriptDispatcher().enqueue(script_name="script_1.py")
-
-    assert task_id == "queued-task-id"
-    publish.assert_called_once_with(script_name="script_1.py")
+    CeleryScriptDispatcher().enqueue(task_id=task_id)
+    publish.assert_called_once_with(kwargs={"task_id": str(task_id)}, task_id=str(task_id))
 
 
 def test_dispatcher_handles_broker_outage(monkeypatch: pytest.MonkeyPatch) -> None:
     publish = Mock(side_effect=OperationalError("Redis unavailable"))
-    monkeypatch.setattr(run_script_task, "delay", publish)
+    monkeypatch.setattr(run_tracked_script, "apply_async", publish)
 
     with pytest.raises(ServiceUnavailableError, match="Сервис выполнения временно недоступен"):
-        CeleryScriptDispatcher().enqueue(script_name="script_1.py")
+        CeleryScriptDispatcher().enqueue(task_id=uuid4())
 
 
 def test_dispatcher_handles_result_backend_outage(monkeypatch: pytest.MonkeyPatch) -> None:
     error = RuntimeError("Result backend reconnection failed")
     error.__cause__ = RedisConnectionError("Redis unavailable")
-    monkeypatch.setattr(run_script_task, "delay", Mock(side_effect=error))
+    monkeypatch.setattr(run_tracked_script, "apply_async", Mock(side_effect=error))
 
     with pytest.raises(ServiceUnavailableError, match="Сервис выполнения временно недоступен"):
-        CeleryScriptDispatcher().enqueue(script_name="script_1.py")
+        CeleryScriptDispatcher().enqueue(task_id=uuid4())
 
 
 def test_dispatcher_does_not_mask_unrelated_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(run_script_task, "delay", Mock(side_effect=RuntimeError("Unexpected error")))
+    monkeypatch.setattr(run_tracked_script, "apply_async", Mock(side_effect=RuntimeError("Unexpected error")))
 
     with pytest.raises(RuntimeError, match="Unexpected error"):
-        CeleryScriptDispatcher().enqueue(script_name="script_1.py")
+        CeleryScriptDispatcher().enqueue(task_id=uuid4())
 
 
 def test_dotted_import_is_cached_without_hot_reload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

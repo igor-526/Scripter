@@ -1,10 +1,19 @@
 from celery import Celery
+from celery.schedules import crontab
 
 from settings import settings
 
-celery_app = Celery("scripter", include=["tasks.scripts"])
+celery_app = Celery("scripter", include=["tasks.scripts", "tasks.script_runs"])
 celery_app.conf.update(
-    **settings.celery.model_dump(),
+    **settings.celery.model_dump(exclude={"run_dispatcher_minute"}),
+    timezone="UTC",
+    enable_utc=True,
+    beat_schedule={
+        "run-dispatcher": {
+            "task": "run-dispatcher",
+            "schedule": crontab(minute=settings.celery.run_dispatcher_minute),
+        },
+    },
     task_serializer="json",
     result_serializer="json",
     accept_content=["json"],

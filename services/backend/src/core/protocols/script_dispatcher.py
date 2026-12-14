@@ -1,5 +1,6 @@
 from typing import Protocol
+from uuid import UUID
 
 
 class ScriptDispatcher(Protocol):
-    def enqueue(self, *, script_name: str) -> str: ...
+    def enqueue(self, *, task_id: UUID) -> None: ...

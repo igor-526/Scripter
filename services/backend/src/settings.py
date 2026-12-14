@@ -1,6 +1,7 @@
 from functools import cached_property
 
-from pydantic import Field, model_validator
+from celery.schedules import crontab
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -8,6 +9,16 @@ class CelerySettings(BaseSettings):
     broker_url: str = "redis://localhost:6379/0"
     result_backend: str = "redis://localhost:6379/1"
     task_default_queue: str = "scripts"
+    run_dispatcher_minute: str = "*"
+
+    @field_validator("run_dispatcher_minute")
+    @classmethod
+    def validate_run_dispatcher_minute(cls, value: str) -> str:
+        try:
+            crontab(minute=value)
+        except Exception as error:
+            raise ValueError("Некорректное расписание CELERY_RUN_DISPATCHER_MINUTE") from error
+        return value
 
     model_config = SettingsConfigDict(env_file=".env", env_prefix="CELERY_", extra="ignore")
 

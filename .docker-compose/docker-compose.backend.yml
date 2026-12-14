@@ -52,6 +52,24 @@ services:
     networks:
       - scripter_network
 
+  backend-beat:
+    image: scripter-backend:latest
+    container_name: scripter-backend-beat
+    restart: always
+    env_file:
+      - path: ../services/backend/.env
+        required: true
+    environment:
+      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
+      CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/1}
+      CELERY_RUN_DISPATCHER_MINUTE: ${CELERY_RUN_DISPATCHER_MINUTE:-*}
+    volumes:
+      - ../services/backend/src:/app/src:${DEV_MOUNT:-ro}
+    working_dir: /app/
+    command: ["uv", "run", "--no-sync", "celery", "-A", "utils.celery_app:celery_app", "beat", "--loglevel=info", "--schedule=/tmp/run-dispatcher"]
+    networks:
+      - scripter_network
+
   backend-migration:
     build:
       context: ../services/backend

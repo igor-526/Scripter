@@ -17,17 +17,17 @@ from core.protocols.script_run_reader import ScriptRunReader
 from core.schemas.api import ScriptRunOutDto
 from core.services import ScriptsService, script_catalog
 from depends.repositories import get_scripts_repository
-from depends.services import get_script_dispatcher, get_script_run_reader
+from depends.services import get_script_dispatcher, get_script_run_reader, get_script_runs
 from main import app
 from settings import Settings
-from tasks.scripts import run_script_task
-from tests.fakes import CatalogStore, script_source
+from tasks.script_runs import run_tracked_script
+from tests.fakes import CatalogStore, FakeScriptRuns, script_source
 
 
 @pytest.fixture
 def dispatcher() -> Mock:
     dispatcher = Mock(spec=ScriptDispatcher)
-    dispatcher.enqueue.return_value = "test-task-id"
+    dispatcher.enqueue.return_value = None
     return dispatcher
 
 
@@ -39,15 +39,22 @@ def reader() -> Mock:
 
 
 @pytest.fixture
-def client(dispatcher: Mock, reader: Mock) -> Iterator[TestClient]:
+def script_runs(catalog_store: CatalogStore) -> FakeScriptRuns:
+    return FakeScriptRuns(catalog_store)
+
+
+@pytest.fixture
+def client(dispatcher: Mock, reader: Mock, script_runs: FakeScriptRuns) -> Iterator[TestClient]:
     app.dependency_overrides[get_script_dispatcher] = lambda: dispatcher
     app.dependency_overrides[get_script_run_reader] = lambda: reader
+    app.dependency_overrides[get_script_runs] = lambda: script_runs
     try:
         with TestClient(app) as client:
             yield client
     finally:
         app.dependency_overrides.pop(get_script_dispatcher)
         app.dependency_overrides.pop(get_script_run_reader)
+        app.dependency_overrides.pop(get_script_runs)
 
 
 def test_list_scripts(catalog_store: CatalogStore) -> None:
@@ -89,40 +96,51 @@ def test_script_discovery_ignores_support_files(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("number", [1, 2, 3])
-def test_run_script(number: int, client: TestClient, dispatcher: Mock, catalog_store: CatalogStore) -> None:
+def test_run_script(
+    number: int, client: TestClient, dispatcher: Mock, catalog_store: CatalogStore, script_runs: FakeScriptRuns
+) -> None:
     script = client.get("/scripts").json()[number - 1]
 
-    def enqueue(*, script_name: str) -> str:
-        assert script_name == script["file_name"]
+    def enqueue(*, task_id: UUID) -> None:
         assert catalog_store.events[-2:] == ["get_active", "commit"]
-        return "test-task-id"
+        assert task_id in script_runs.runs
+        assert script_runs.runs[task_id].script_name == script["file_name"]
 
     dispatcher.enqueue.side_effect = enqueue
     response = client.post(f"/scripts/{script['id']}/run")
 
     assert response.status_code == 202
-    assert response.json() == {
-        "task_id": "test-task-id",
+    body = response.json()
+    assert UUID(body["task_id"]) in script_runs.runs
+    assert body == {
+        "task_id": body["task_id"],
         "script_name": f"script_{number}.py",
         "started_at": None,
         "finished_at": None,
         "result": {},
     }
-    dispatcher.enqueue.assert_called_once_with(script_name=f"script_{number}.py")
+    dispatcher.enqueue.assert_called_once_with(task_id=UUID(body["task_id"]))
 
 
 def test_dotted_catalog_entry_runs_worker_by_exact_filename(
-    isolated_catalog: Path, monkeypatch: pytest.MonkeyPatch
+    isolated_catalog: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    catalog_store: CatalogStore,
 ) -> None:
+    from repositories.script_loader import run_script
+    from utils.script_dispatcher import CeleryScriptDispatcher
+
     script_name = "report.v2.py"
     source = script_source("Report v2").replace(
         "raise AssertionError('Indexing must not execute a script')", "return {'report': self.script_name}"
     )
     (isolated_catalog / script_name).write_text(source)
     monkeypatch.setattr("repositories.script_loader.SCRIPTS_DIRECTORY", isolated_catalog)
-    publish = Mock(return_value=Mock(id=str(uuid4())))
-    monkeypatch.setattr(run_script_task, "delay", publish)
-    monkeypatch.setattr(run_script_task, "update_state", Mock())
+    runs = FakeScriptRuns(catalog_store)
+    publish = Mock()
+    monkeypatch.setattr(run_tracked_script, "apply_async", publish)
+    app.dependency_overrides[get_script_dispatcher] = CeleryScriptDispatcher
+    app.dependency_overrides[get_script_runs] = lambda: runs
     client = TestClient(app)
 
     listed = client.get("/scripts")
@@ -130,12 +148,10 @@ def test_dotted_catalog_entry_runs_worker_by_exact_filename(
     (entry,) = (item for item in listed.json() if item["file_name"] == script_name)
     queued = client.post("/scripts/{id}/run".format(**entry))
     assert queued.status_code == 202
-    assert queued.json()["script_name"] == script_name
-    publish.assert_called_once_with(script_name=script_name)
-
-    result = run_script_task.run(**publish.call_args.kwargs)
-    assert result["script_name"] == script_name
-    assert result["result"] == {"report": "Report v2"}
+    body = queued.json()
+    assert body["script_name"] == script_name
+    publish.assert_called_once_with(kwargs={"task_id": body["task_id"]}, task_id=body["task_id"])
+    assert run_script(script_name=script_name) == {"report": "Report v2"}
 
 
 def test_symlinks_are_not_read_indexed_or_queued(
@@ -244,6 +260,7 @@ def test_catalog_failure_is_safe(
     application = cast(FastAPI, run_module("main")["app"])
     application.dependency_overrides[get_scripts_repository] = catalog_store.as_repository
     application.dependency_overrides[get_script_dispatcher] = lambda: dispatcher
+    application.dependency_overrides[get_script_runs] = lambda: FakeScriptRuns(catalog_store)
     client = TestClient(application, raise_server_exceptions=False)
     script_id = client.get("/scripts").json()[0]["id"]
     recorded = catalog_store.snapshot_hash
@@ -314,3 +331,97 @@ def test_get_script_run_handles_errors(
 
     assert response.status_code == 400
     assert response.json() == {"detail": detail}
+
+
+def test_schedule_crud_and_run_history(client: TestClient, script_runs: FakeScriptRuns) -> None:
+    script_id = client.get("/scripts").json()[0]["id"]
+    created = client.post(
+        f"/scripts/{script_id}/schedules",
+        json={"days_of_week": [1], "hours": [12], "minutes": [5], "cooldown_minutes": 10},
+    )
+    assert created.status_code == 201
+    schedule = created.json()
+    assert schedule["script_id"] == script_id
+    assert schedule["days_of_week"] == [1]
+    assert schedule["cooldown_minutes"] == 10
+
+    listed = client.get(f"/scripts/{script_id}/schedules")
+    assert listed.status_code == 200
+    assert listed.json() == [schedule]
+
+    replaced = client.put(
+        f"/scripts/{script_id}/schedules/{schedule['id']}",
+        json={"minutes": [0, 30], "cooldown_minutes": 0},
+    )
+    assert replaced.status_code == 200
+    assert replaced.json()["minutes"] == [0, 30]
+
+    invalid = client.post(f"/scripts/{script_id}/schedules", json={"days_of_month": [1, 1]})
+    assert invalid.status_code == 400
+    assert invalid.json() == {"detail": "Проверьте параметры запроса"}
+
+    missing = client.put(
+        f"/scripts/{script_id}/schedules/{uuid4()}",
+        json={"cooldown_minutes": 1},
+    )
+    assert missing.status_code == 404
+    assert missing.json() == {"detail": "Расписание не найдено"}
+
+    deleted = client.delete(f"/scripts/{script_id}/schedules/{schedule['id']}")
+    assert deleted.status_code == 204
+    assert client.get(f"/scripts/{script_id}/schedules").json() == []
+
+
+def test_run_history_endpoints(client: TestClient, script_runs: FakeScriptRuns) -> None:
+    from datetime import UTC, datetime
+
+    from core.schemas.api.runs import RunOut
+
+    scripts = client.get("/scripts").json()
+    script_id = UUID(scripts[0]["id"])
+    other_id = UUID(scripts[1]["id"])
+    now = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+    own = RunOut(
+        task_id=uuid4(),
+        script_id=script_id,
+        script_name="script_1.py",
+        trigger="manual",
+        status="success",
+        created_at=now,
+        scheduled_for=None,
+        started_at=now,
+        finished_at=now,
+        result={"ok": True},
+    )
+    foreign = own.model_copy(update={"task_id": uuid4(), "script_id": other_id, "script_name": "script_2.py"})
+    script_runs.runs[own.task_id] = own
+    script_runs.runs[foreign.task_id] = foreign
+
+    listed = client.get(f"/scripts/{script_id}/run-history", params={"limit": 10, "offset": 0})
+    assert listed.status_code == 200
+    assert listed.json() == [own.model_dump(mode="json")]
+
+    detail = client.get(f"/scripts/{script_id}/run-history/{own.task_id}")
+    assert detail.status_code == 200
+    assert detail.json() == own.model_dump(mode="json")
+
+    missing = client.get(f"/scripts/{script_id}/run-history/{foreign.task_id}")
+    assert missing.status_code == 404
+    assert missing.json() == {"detail": "Запуск не найден"}
+
+    unknown_script = client.get(f"/scripts/{uuid4()}/run-history")
+    assert unknown_script.status_code == 404
+
+
+def test_manual_publish_failure_marks_error(client: TestClient, dispatcher: Mock, script_runs: FakeScriptRuns) -> None:
+    script_id = client.get("/scripts").json()[0]["id"]
+    dispatcher.enqueue.side_effect = ServiceUnavailableError("Сервис выполнения временно недоступен")
+
+    response = client.post(f"/scripts/{script_id}/run")
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Сервис выполнения временно недоступен"}
+    assert script_runs.events[-2:] == ["create_manual", "publication_failed"]
+    (run,) = script_runs.runs.values()
+    assert run.status == "error"
+    assert run.finished_at is not None

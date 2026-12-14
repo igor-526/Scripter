@@ -33,6 +33,8 @@ def test_alembic_catalog_upgrade_and_downgrade_sql() -> None:
     output.truncate()
     command.downgrade(cfg, "head:20260710_0001", sql=True)
     assert [line for line in output.getvalue().splitlines() if line.startswith("DROP TABLE")] == [
+        "DROP TABLE script_runs;",
+        "DROP TABLE script_schedules;",
         "DROP TABLE script_catalog_state;",
         "DROP TABLE scripts;",
     ]

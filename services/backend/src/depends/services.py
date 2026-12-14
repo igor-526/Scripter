@@ -9,6 +9,8 @@ from core.protocols.script_run_reader import ScriptRunReader
 from core.services import ScriptsService
 from core.services.script_catalog import ScriptCatalog
 from depends.repositories import get_scripts_repository
+from repositories.script_runs import ScriptRuns
+from utils.database import SessionFactory
 from utils.script_dispatcher import CeleryScriptDispatcher
 from utils.script_run_reader import CeleryScriptRunReader
 
@@ -27,6 +29,10 @@ async def get_script_catalog(
 
 def get_script_dispatcher() -> ScriptDispatcher:
     return CeleryScriptDispatcher()
+
+
+def get_script_runs() -> ScriptRuns:
+    return ScriptRuns(SessionFactory)
 
 
 def get_script_run_reader() -> ScriptRunReader:

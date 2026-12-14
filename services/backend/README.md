@@ -11,7 +11,7 @@ UI отсутствует. Общая [архитектура и Docker запу
 `depends` собирает зависимости; `utils` реализует Celery/Redis адаптеры,
 загрузчик скриптов, database и Sentry; `tasks` выполняет работу в worker.
 `scripts/base_script.py` — контракт расширения, `models`, `repositories`,
-`migration` — инфраструктура дальнейшего развития. БД не является реестром задач.
+`migration` — слой каталога в PostgreSQL. БД не является реестром задач.
 
 ## Настройки и запуск
 
@@ -43,9 +43,16 @@ uv run uvicorn main:app --app-dir src --reload
 PYTHONPATH=src uv run celery -A utils.celery_app:celery_app worker --loglevel=info --concurrency=2
 ```
 
+Перед запуском новой версии API примените `upgrade head`: ревизия `20261214_0002`
+после `20260710_0001` создаёт пустой каталог и строку состояния с `NULL`-хешем.
+Миграция не импортирует скрипты; записи создаёт первый запрос к каталогу или
+валидный POST по UUID. Для отката сначала остановите новый API и при необходимости
+сделайте backup: `uv run alembic -c src/alembic.ini downgrade 20260710_0001`
+удаляет оба объекта и теряет UUID, версии и хеши каталога, но не файлы и не
+результаты Celery. Затем запускайте прежний API.
+
 API и worker — разные долгоживущие процессы (последняя команда — в другом
-терминале). Миграции нужны при изменениях схемы БД, а не для создания реестра
-запусков. В Docker используйте корневые `make infra`, `make build`, `make be`;
+терминале). Для Docker см. [порядок запуска](../../README.md#запуск);
 перезапуск worker — `make be-worker-restart`.
 Файлы скриптов должны быть доступны обоим процессам по одинаковым именам.
 
@@ -55,13 +62,15 @@ API и worker — разные долгоживущие процессы (пос
 |---|---|---|
 | `GET /health` | 200 `{"status":"ok"}` | [Health](../../docs/instructions/api-health.md) |
 | `GET /scripts` | 200 массив метаданных | [Каталог](../../docs/instructions/api-list-scripts.md) |
-| `POST /scripts/{script_name}/run` | 202 `ScriptRunOutDto` | [Запуск](../../docs/instructions/api-run-script.md) |
+| `POST /scripts/{script_id}/run` | 202 `ScriptRunOutDto` | [Запуск](../../docs/instructions/api-run-script.md) |
 | `GET /scripts/{script_name}/runs/{task_id}` | 200 `ScriptRunOutDto` | [Результат](../../docs/instructions/api-script-result.md) |
 
 В обработанных ошибках одно поле — строковый `detail`. `ClientError` (400) и
 `NotFoundError` (404) передают безопасное сообщение из места `raise` без изменений.
 Некорректные UUID/метод/скрипт, известные сбои очереди/хранилища результатов и
-FAILURE/REVOKED дают 400. Неизвестный маршрут — 404 `{"detail":"Ресурс не найден"}`.
+FAILURE/REVOKED дают 400. Неизвестный или удалённый UUID каталога при запуске
+даёт 404 `{"detail":"Скрипт не найден"}`; неизвестный маршрут — 404
+`{"detail":"Ресурс не найден"}`.
 Неожиданная ошибка — 500 `{"detail":"На сервере произошла ошибка"}`, без
 исходного исключения и traceback при любом `DEBUG`. OpenAPI описывает 400/404/500
 без автоответа 422. Health не проверяет worker/БД/Redis.

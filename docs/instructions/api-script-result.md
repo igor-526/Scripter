@@ -1,7 +1,9 @@
 # GET /scripts/{script_name}/runs/{task_id} — результат
 
-Только API, UI нет. Адрес: [smoke](smoke.md). Имя файла с `.py` и UUID берите
-из [ответа запуска](api-run-script.md), не подставляйте отображаемое имя.
+Только API, UI нет. Адрес: [smoke](smoke.md). После 202 возьмите `script_name`
+(имя файла с `.py`) и `task_id` из [ответа запуска](api-run-script.md).
+UUID каталога и отображаемое имя здесь не подходят. Чтение результата
+по-прежнему проверяет доступность файла и не актуализирует каталог в БД.
 
 ```sh
 curl -i -sS "$BASE_URL/scripts/hello.py/runs/9b2974e9-8f4e-48ea-bce6-4e1559d27bb3"

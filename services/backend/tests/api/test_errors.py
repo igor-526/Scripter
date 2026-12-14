@@ -128,7 +128,7 @@ def test_success_is_not_rewritten(application: FastAPI, status_code: int) -> Non
         ("GET", "/unknown", 404, "Ресурс не найден"),
         ("POST", "/health", 400, "Запрос не может быть выполнен"),
         ("GET", f"/scripts/script_1.py/runs/{SECRET}", 400, "Проверьте параметры запроса"),
-        ("POST", "/scripts/missing.py/run", 400, "Скрипт недоступен"),
+        ("POST", "/scripts/missing.py/run", 400, "Проверьте параметры запроса"),
     ],
 )
 def test_real_routes(method: str, url: str, status_code: int, detail: str, caplog: pytest.LogCaptureFixture) -> None:
@@ -145,7 +145,9 @@ def test_real_dispatcher_error(
 ) -> None:
     monkeypatch.setattr(run_script_task, "delay", Mock(side_effect=outage))
 
-    response = TestClient(app).post("/scripts/script_1.py/run")
+    client = TestClient(app)
+    script_id = client.get("/scripts").json()[0]["id"]
+    response = client.post(f"/scripts/{script_id}/run")
 
     assert response.status_code == 400
     assert response.json() == {"detail": "Сервис выполнения временно недоступен"}
@@ -189,6 +191,8 @@ def test_real_reader_states(state: str, monkeypatch: pytest.MonkeyPatch, caplog:
 
 def test_openapi_only_documents_supported_errors() -> None:
     schema = TestClient(app).get("/openapi.json").json()
+    post = schema["paths"]["/scripts/{script_id}/run"]["post"]
+    assert [(param["name"], param["schema"]["format"]) for param in post["parameters"]] == [("script_id", "uuid")]
 
     for path in schema["paths"].values():
         for operation in path.values():

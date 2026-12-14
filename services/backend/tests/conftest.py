@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from tests.fakes import CatalogStore, script_source
+
 
 def pytest_configure(config: pytest.Config) -> None:
     isolation = ExitStack()
@@ -28,22 +30,24 @@ def pytest_configure(config: pytest.Config) -> None:
     isolation.enter_context(patch.dict(sys.modules, modules))
 
 
+@pytest.fixture
+def catalog_store() -> CatalogStore:
+    return CatalogStore()
+
+
 @pytest.fixture(autouse=True)
-def isolated_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    from core.services import ScriptsService
+def isolated_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_store: CatalogStore) -> Iterator[Path]:
+    from depends.repositories import get_scripts_repository
     from main import app
 
-    original_init = ScriptsService.__init__
     catalog = tmp_path / "catalog"
     catalog.mkdir()
-
-    def initialize(self: ScriptsService, scripts_directory: Path, dispatcher) -> None:
-        default_directory = Path(__file__).resolve().parents[1] / "src" / "scripts"
-        selected_directory = catalog if scripts_directory == default_directory else scripts_directory
-        original_init(self, selected_directory, dispatcher)
-
-    for number in range(1, 4):
-        (catalog / f"script_{number}.py").touch()
-    monkeypatch.setattr(ScriptsService, "__init__", initialize)
-    yield
-    app.dependency_overrides.clear()
+    for number in reversed(range(1, 4)):
+        name = f"script_{number}"
+        (catalog / f"{name}.py").write_text(script_source(name, "This is a test script"))
+    monkeypatch.setattr("depends.services.SCRIPTS_DIRECTORY", catalog)
+    app.dependency_overrides[get_scripts_repository] = catalog_store.as_repository
+    try:
+        yield catalog
+    finally:
+        app.dependency_overrides.clear()

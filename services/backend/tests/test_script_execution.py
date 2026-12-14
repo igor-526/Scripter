@@ -1,4 +1,5 @@
 from datetime import datetime
+from pathlib import Path
 from sys import modules
 from unittest.mock import Mock
 
@@ -7,10 +8,11 @@ from kombu.exceptions import OperationalError
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from core.exceptions import ServiceUnavailableError
+from repositories.script_loader import load_script, run_script
 from scripts.base_script import BaseScript
 from tasks.scripts import run_script_task
+from tests.fakes import script_source
 from utils.script_dispatcher import CeleryScriptDispatcher
-from utils.scripts import run_script
 
 
 @pytest.fixture
@@ -91,3 +93,38 @@ def test_dispatcher_does_not_mask_unrelated_errors(monkeypatch: pytest.MonkeyPat
 
     with pytest.raises(RuntimeError, match="Unexpected error"):
         CeleryScriptDispatcher().enqueue(script_name="script_1.py")
+
+
+def test_dotted_import_is_cached_without_hot_reload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("repositories.script_loader.SCRIPTS_DIRECTORY", tmp_path)
+    path = tmp_path / "report.v2.py"
+    path.write_text(script_source("initial"))
+    first = load_script(script_name=path.name)
+    assert first is not None and first.script_name == "initial"
+
+    path.write_text("raise AssertionError('Worker must not reload')")
+    again = load_script(script_name=path.name)
+    assert again is not None and again.script_name == "initial"
+    assert again is not first and type(again) is type(first)
+
+
+def test_dotted_import_does_not_follow_paths_outside_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "scripts"
+    root.mkdir()
+    monkeypatch.setattr("repositories.script_loader.SCRIPTS_DIRECTORY", root)
+    outside = tmp_path / "report.v2.py"
+    outside.write_text("raise AssertionError('Outside script must not be loaded')")
+    (root / "linked.v2.py").symlink_to(outside)
+    for name in ("../report.v2.py", "../script_1.py", str(outside), "linked.v2.py", "missing.v2.py"):
+        assert load_script(script_name=name) is None
+
+
+def test_dotted_import_failure_does_not_cache_partial_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("repositories.script_loader.SCRIPTS_DIRECTORY", tmp_path)
+    path = tmp_path / "report.v2.py"
+    path.write_text("raise ModuleNotFoundError('missing dependency')")
+    with pytest.raises(ModuleNotFoundError, match="missing dependency"):
+        load_script(script_name=path.name)
+    path.write_text(script_source("repaired"))
+    repaired = load_script(script_name=path.name)
+    assert repaired is not None and repaired.script_name == "repaired"

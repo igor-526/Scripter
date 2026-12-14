@@ -13,8 +13,9 @@ UI пока нет; инструкции описывают только HTTP AP
   `ScriptRunReader`; `depends` связывает сервисы с адаптерами `utils`.
 - API → Celery broker → отдельный worker → `BaseScript.run()`; результат и UTC
   времена хранятся в Redis (TTL 24 часа). HTTP 202 не означает выполнения.
-- PostgreSQL / SQLAlchemy / Alembic — инфраструктурная заготовка. Реестра запусков
-  в БД нет; корректный неизвестный UUID остаётся PENDING, не превращается в 404.
+- PostgreSQL хранит каталог файлов, UUID, версии и хеш снимка; схема управляется
+  Alembic. Запуск принимает UUID каталога, результат — прежние имя файла и UUID
+  задачи. Реестра запусков в БД нет; неизвестный UUID задачи остаётся PENDING.
 - `src/scripts/base_script.py` — коробочная абстракция; остальные скрипты —
   локальное пользовательское расширение. Сервисы, модели и repositories — точки
   развития, не обещание уже реализованных бизнес-функций. Sentry опционален.
@@ -36,6 +37,7 @@ UI пока нет; инструкции описывают только HTTP AP
 docker network inspect scripter_network >/dev/null 2>&1 || docker network create scripter_network
 make infra
 make build
+docker compose -p scripter-backend -f .docker-compose/docker-compose.backend.yml --env-file services/backend/.env run --rm backend-migration
 make be
 ```
 

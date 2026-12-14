@@ -32,23 +32,26 @@ Loopback подходит для локального Docker daemon с wildcard/
 ```sh
 CATALOG=$(curl --max-time 10 --fail-with-body -sS "$BASE_URL/scripts")
 printf '%s\n' "$CATALOG" | jq .
-SCRIPT_NAME=$(printf '%s' "$CATALOG" | jq -er '.[0].file_name')
+SCRIPT_ID=$(printf '%s' "$CATALOG" | jq -er --arg name "$SAFE_FILE" '.[] | select(.file_name == $name) | .id')
 ```
 
-Должен быть HTTP 200 и массив. Используйте существующий безопасный тестовый
-скрипт, не запускайте произвольные пользовательские действия без понимания
+Должен быть HTTP 200 и массив активных записей в порядке `file_name`: проверьте
+UUID `id`, строковую версию, дату первого обнаружения и сверку с БД.
+Заранее задайте `SAFE_FILE` — имя согласованного безопасного тестового
+скрипта с `.py`. Не запускайте произвольные пользовательские действия без понимания
 эффекта. Если каталог пуст, скрипты gitignored и не гарантированы после clone:
 это блокер smoke запуска, а не HTTP ошибка каталога. Подготовку локального
 скрипта согласуйте отдельно по [инструкции](scripts.md); сам smoke файлы не пишет.
-Если `SCRIPT_NAME` не получен, следующие команды не выполняйте.
+Если `SCRIPT_ID` не получен, следующие команды не выполняйте.
 
 ```sh
-RUN_RESPONSE=$(curl --max-time 10 --fail-with-body -sS -w '\n%{http_code}' -X POST "$BASE_URL/scripts/$SCRIPT_NAME/run")
+RUN_RESPONSE=$(curl --max-time 10 --fail-with-body -sS -w '\n%{http_code}' -X POST "$BASE_URL/scripts/$SCRIPT_ID/run")
 RUN_CODE=$(printf '%s\n' "$RUN_RESPONSE" | tail -n 1)
 printf 'HTTP %s\n' "$RUN_CODE"
 RUN=$(printf '%s\n' "$RUN_RESPONSE" | sed '$d')
 printf '%s\n' "$RUN" | jq .
 TASK_ID=$(printf '%s' "$RUN" | jq -er '.task_id')
+SCRIPT_NAME=$(printf '%s' "$RUN" | jq -er '.script_name')
 ```
 
 Ожидается 202, UUID, то же имя файла, null времена и `{}`. При ином коде/невалидном JSON/UUID
@@ -74,8 +77,8 @@ test "$COMPLETED" = 1
 Зафиксируйте последний exit code, HTTP 200 чтения, наличие UTC времён и
 ожидаемые значения результата выбранного безопасного скрипта. Само наличие
 JSON object не проверяет его бизнес-содержимое. Результат должен соответствовать
-контракту скрипта. TTL Redis 24 часа; после изменений worker перезапускают
-существующим `make be-worker-restart` до smoke, не между POST и чтением.
+контракту скрипта. TTL Redis 24 часа. Подготовка worker после изменений —
+отдельное согласованное действие до smoke, не между POST и чтением.
 
 ## Отрицательные проверки
 
@@ -86,10 +89,13 @@ JSON object не проверяет его бизнес-содержимое. Р
 
 ```sh
 curl --max-time 10 -i -sS "$BASE_URL/route-that-does-not-exist"
-curl --max-time 10 -i -sS -X POST "$BASE_URL/scripts/not-present.py/run"
+curl --max-time 10 -i -sS -X POST "$BASE_URL/scripts/$SCRIPT_NAME/run"
+curl --max-time 10 -i -sS -X POST "$BASE_URL/scripts/not-a-uuid/run"
 curl --max-time 10 -i -sS "$BASE_URL/scripts/$SCRIPT_NAME/runs/not-a-uuid"
 curl --max-time 10 -i -sS -X PUT "$BASE_URL/health"
 UNKNOWN_ID=$(cat /proc/sys/kernel/random/uuid)
+curl --max-time 10 -i -sS -X POST "$BASE_URL/scripts/$UNKNOWN_ID/run"
+curl --max-time 10 -i -sS "$BASE_URL/scripts/not-present.py/runs/$UNKNOWN_ID"
 curl --max-time 10 -i -sS "$BASE_URL/scripts/$SCRIPT_NAME/runs/$UNKNOWN_ID"
 ```
 
@@ -98,8 +104,9 @@ curl --max-time 10 -i -sS "$BASE_URL/scripts/$SCRIPT_NAME/runs/$UNKNOWN_ID"
 | Проверка | Ожидается |
 |---|---|
 | Unknown route | 404 `{"detail":"Ресурс не найден"}` |
-| Отсутствующий файл | 400 `{"detail":"Скрипт недоступен"}` |
-| Неверный UUID | 400 `{"detail":"Проверьте параметры запроса"}` |
+| Отсутствующий файл при чтении результата | 400 `{"detail":"Скрипт недоступен"}` |
+| Имя файла в POST или неверный UUID | 400 `{"detail":"Проверьте параметры запроса"}` |
+| Неизвестный или мягко удалённый UUID каталога в POST | 404 `{"detail":"Скрипт не найден"}` |
 | Неподдержанный метод | 400 `{"detail":"Запрос не может быть выполнен"}` |
 | Корректный неизвестный UUID для существующего скрипта | 200, null времена, `{}` — PENDING, не 404 |
 
@@ -109,9 +116,9 @@ curl --max-time 10 -i -sS "$BASE_URL/scripts/$SCRIPT_NAME/runs/$UNKNOWN_ID"
 
 ## БД и mock данные без утечки credentials
 
-Для этих scripts операций записи в БД не нужны; нет таблицы запусков.
-Если отдельный тестовый сценарий требует mock, они разрешены, очищать их
-после smoke не требуется. Не меняйте пользовательские данные.
+Список и запуск актуализируют каталог в БД; таблицы запусков нет. Запросы,
+меняющие каталог, направляйте только в разрешённую тестовую среду.
+Mock данные там разрешены и не требуют очистки. Не меняйте пользовательские данные.
 Источник credentials инфраструктуры — локальный `.docker-compose/.env`:
 `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_NAME`; Compose задаёт
 контейнеру `POSTGRES_DB` из `POSTGRES_NAME`. В backend `.env` свои настройки
@@ -129,6 +136,23 @@ docker compose -p scripter-infra -f .docker-compose/docker-compose.infra.yml --e
 Не включайте `set -x`, не публикуйте `.env`, `docker inspect` env или полный
 `docker compose config`: они могут раскрыть секреты. Подключение контейнера
 использует внутренний 5432, опубликованный host порт для него не нужен.
+
+## Ревизия, конкурентная сверка и rollback схемы
+
+- На согласованной тестовой БД сначала проверьте `alembic_version`. Для проверки
+  перехода подготовьте БД на `20260710_0001`, выполните `upgrade head` и до
+  первого HTTP-запроса подтвердите `20261214_0002`, пустую `scripts` и одну
+  строку `script_catalog_state` с `id=1` и `snapshot_hash IS NULL`.
+- Сверьте активный список с `SELECT id, script_file_name, version, created_at FROM scripts WHERE NOT is_deleted ORDER BY script_file_name;`.
+  На изолированной копии каталога с тестовым файлом зафиксируйте исходный UUID
+  и версию. После одной правки его байтов отправьте параллельно два `GET /scripts`
+  (`curl ... &` для каждого, затем `wait`); оба ответа и строка БД должны
+  показать тот же UUID и ровно одно повышение версии. Файлы рабочей среды не меняйте.
+- После проверки worker на изолированной копии удалите тестовый файл и проверьте
+  404 POST по старому UUID, отсутствие в списке и сохранённую мягко удалённую запись.
+- `downgrade 20260710_0001` выполняйте только на отдельной тестовой БД и без API,
+  подключённого к ней. Проверьте ревизию и отсутствие обеих таблиц каталога. Откат
+  теряет UUID/версии каталога; файлы и результаты Celery от него не зависят.
 
 ## Отчёт
 

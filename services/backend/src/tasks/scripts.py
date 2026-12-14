@@ -3,8 +3,8 @@ from typing import Any
 
 from celery import Task
 
+from repositories.script_loader import run_script
 from utils.celery_app import celery_app
-from utils.scripts import run_script
 
 
 @celery_app.task(bind=True, name="scripts.run_script")

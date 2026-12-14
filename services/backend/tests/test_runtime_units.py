@@ -9,15 +9,15 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import ValidationError
 
-from core.entities import Entity, TimestampMixin
+from core.entities import Entity, TimeStampMixin
 from core.schemas.base import Schema
 from core.schemas.baseschema import BaseSchema
 from depends.services import get_script_run_reader
+from repositories.script_loader import load_script, run_script
 from settings import CelerySettings, Settings
 from utils import configure_sentry as sentry_module
 from utils import database
 from utils.basemodel import metadata
-from utils.scripts import load_script, run_script
 
 SOURCE = Path(__file__).resolve().parents[1] / "src"
 
@@ -172,8 +172,8 @@ def test_initial_migration() -> None:
 
 def test_entities_and_schemas() -> None:
     assert Entity().id != Entity().id
-    assert TimestampMixin().created_at.tzinfo == UTC
-    assert TimestampMixin().updated_at is None
+    assert TimeStampMixin().created_at.tzinfo == UTC
+    assert TimeStampMixin().updated_at is None
     assert Schema.model_config["from_attributes"]
     assert BaseSchema.model_config["populate_by_name"]
     assert get_script_run_reader().__class__.__name__ == "CeleryScriptRunReader"
@@ -181,7 +181,7 @@ def test_entities_and_schemas() -> None:
 
 def test_loader_ignores_empty_module(monkeypatch: pytest.MonkeyPatch) -> None:
     empty_module = ModuleType("scripts.empty")
-    monkeypatch.setattr("utils.scripts.importlib.import_module", Mock(return_value=empty_module))
+    monkeypatch.setattr("repositories.script_loader.importlib.import_module", Mock(return_value=empty_module))
 
     assert load_script(script_name="empty.py") is None
     with pytest.raises(ValueError, match="No BaseScript subclass"):
@@ -196,13 +196,15 @@ def test_loader_ignores_imported_and_abstract_classes(monkeypatch: pytest.Monkey
     empty_module.__dict__["BaseScript"] = BaseScript
     empty_module.__dict__["ImportedScript"] = make_script_module(1).Script1
     empty_module.__dict__["not_class"] = "text"
-    monkeypatch.setattr("utils.scripts.importlib.import_module", Mock(return_value=empty_module))
+    monkeypatch.setattr("repositories.script_loader.importlib.import_module", Mock(return_value=empty_module))
 
     assert load_script(script_name="empty.py") is None
 
 
 def test_loader_propagates_import_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("utils.scripts.importlib.import_module", Mock(side_effect=ImportError("unit missing")))
+    monkeypatch.setattr(
+        "repositories.script_loader.importlib.import_module", Mock(side_effect=ImportError("unit missing"))
+    )
 
     with pytest.raises(ImportError, match="unit missing"):
         load_script(script_name="empty.py")

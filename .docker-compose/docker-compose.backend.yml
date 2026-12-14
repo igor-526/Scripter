@@ -16,9 +16,35 @@ services:
     volumes:
       - ../services/backend/src:/app/src:${DEV_MOUNT:-ro}
     working_dir: /app/
+    environment:
+      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
+      CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/1}
     command: ["uv", "run", "--no-sync", "uvicorn", "main:app", "--app-dir", "src", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "/app/src"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health').read()"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - scripter_network
+
+  backend-worker:
+    image: scripter-backend:latest
+    container_name: scripter-backend-worker
+    restart: always
+    env_file:
+      - path: ../services/backend/.env
+        required: true
+    environment:
+      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
+      CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/1}
+    volumes:
+      - ../services/backend/src:/app/src:${DEV_MOUNT:-ro}
+    working_dir: /app/
+    command: ["uv", "run", "--no-sync", "celery", "-A", "utils.celery_app:celery_app", "worker", "--loglevel=info", "--concurrency=2"]
+    healthcheck:
+      test: ["CMD-SHELL", "uv run --no-sync celery -A utils.celery_app:celery_app inspect ping --destination celery@$$HOSTNAME --timeout 5 | grep -q pong"]
       interval: 30s
       timeout: 10s
       retries: 3

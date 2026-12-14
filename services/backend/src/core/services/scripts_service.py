@@ -1,16 +1,16 @@
-import importlib
-from collections.abc import Callable, Mapping
-from inspect import getmembers, isclass
+from collections.abc import Mapping
 from pathlib import Path
-from typing import cast
 
+from core.exceptions import ScriptUnavailableError
+from core.protocols.script_dispatcher import ScriptDispatcher
 from core.schemas.api import ScriptOutDto
-from scripts.base_script import BaseScript
+from utils.scripts import load_script
 
 
 class ScriptsService:
-    def __init__(self, scripts_directory: Path):
+    def __init__(self, scripts_directory: Path, dispatcher: ScriptDispatcher):
         self.scripts_directory = scripts_directory
+        self.dispatcher = dispatcher
 
     def _get_scripts_names(self) -> list[str]:
         return sorted(
@@ -19,17 +19,10 @@ class ScriptsService:
             if item.is_file() and item.suffix == ".py" and not item.name.startswith(("base_", "_"))
         )
 
-    def _load_script(self, *, script_name: str) -> BaseScript | None:
-        script = importlib.import_module(f"scripts.{Path(script_name).stem}")
-        for _, script_class in getmembers(script, isclass):
-            if issubclass(script_class, BaseScript) and script_class.__module__ == script.__name__:
-                return cast(Callable[[], BaseScript], script_class)()
-        return None
-
     def _get_scripts_info(self, *, script_names: list[str]) -> Mapping[str, dict[str, str | None]]:
         result: dict[str, dict[str, str | None]] = {}
         for script_name in script_names:
-            instance = self._load_script(script_name=script_name)
+            instance = load_script(script_name=script_name)
             if instance is not None:
                 result[script_name] = {
                     "script_name": instance.script_name,
@@ -51,11 +44,10 @@ class ScriptsService:
             for script_name, script_info in scripts_info.items()
         ]
 
-    def run_script(self, *, script_name: str) -> None:
-        try:
-            script_instance = self._load_script(script_name=script_name)
-            if script_instance is None:
-                raise ValueError(f"No BaseScript subclass found in {script_name}")
-            script_instance.run()
-        except Exception as error:
-            raise RuntimeError(f"Failed to run script {script_name}") from error
+    def validate_script_name(self, *, script_name: str) -> None:
+        if script_name not in self._get_scripts_names() or load_script(script_name=script_name) is None:
+            raise ScriptUnavailableError("Скрипт недоступен")
+
+    def run_script(self, *, script_name: str) -> str:
+        self.validate_script_name(script_name=script_name)
+        return self.dispatcher.enqueue(script_name=script_name)

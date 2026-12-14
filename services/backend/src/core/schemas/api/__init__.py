@@ -1,3 +1,3 @@
-from .scripts import ScriptOutDto
+from .scripts import ScriptOutDto, ScriptRunOutDto
 
-__all__ = ["ScriptOutDto"]
+__all__ = ["ScriptOutDto", "ScriptRunOutDto"]

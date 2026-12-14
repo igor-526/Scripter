@@ -12,7 +12,7 @@ DC_BE = docker compose -p scripter-backend -f $(COMPOSE_BE) --env-file $(SERVICE
 DC_INFRA = docker compose -p scripter-infra -f $(COMPOSE_INFRA) --env-file $(COMPOSE_DIR)/.env
 
 .PHONY: build build-nc test lint format check check-backend \
-		be-build be-build-nc be be-attach \
+		be-build be-build-nc be be-attach be-worker-restart \
 		infra \
 
 
@@ -31,6 +31,9 @@ be:
 
 be-attach:
 	$(DC_BE) up
+
+be-worker-restart:
+	$(DC_BE) restart backend-worker
 
 be-build:
 	@echo "Building backend image..."

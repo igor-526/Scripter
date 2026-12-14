@@ -1,68 +1,98 @@
-# FastAPI Template
+# Backend Scripter
 
-Пустой шаблон FastAPI с Clean Architecture, PostgreSQL и эндпоинтом проверки состояния.
+FastAPI API и отдельный Celery worker для пользовательских Python-скриптов.
+UI отсутствует. Общая [архитектура и Docker запуск](../../README.md),
+[инструкции команд](../../docs/instructions/makefile.md).
 
-## Стек
+## Структура
 
-- Python 3.14.6
-- FastAPI
-- SQLAlchemy Core + asyncpg
-- PostgreSQL 17
-- Alembic
-- Sentry (опционально)
+`api` принимает HTTP; `core/services` проверяет каталог и имя файла;
+`core/protocols` отделяет очередь/чтение результатов от бизнес-логики;
+`depends` собирает зависимости; `utils` реализует Celery/Redis адаптеры,
+загрузчик скриптов, database и Sentry; `tasks` выполняет работу в worker.
+`scripts/base_script.py` — контракт расширения, `models`, `repositories`,
+`migration` — инфраструктура дальнейшего развития. БД не является реестром задач.
 
-## Архитектура
+## Настройки и запуск
 
-```text
-src/
-├── api/             # HTTP-контракты
-├── core/            # сущности, схемы, протоколы и бизнес-логика
-├── depends/         # сборка зависимостей FastAPI
-├── models/          # SQLAlchemy Core tables
-├── repositories/    # реализации repository protocols
-├── migration/       # Alembic
-├── utils/           # База данных и инфраструктурные утилиты
-├── main.py
-└── settings.py
-```
+Из `services/backend` выполните `uv sync`. Python: >=3.14,<3.15.
+Создайте локальный `.env` по `src/settings.py` (готовый backend `.env.example`
+не предполагается). Не копируйте сюда реальные секреты:
 
-## Запуск в Docker
+| Переменные | Назначение |
+|---|---|
+| `ENVIRONMENT`, `DEBUG`, `APP_TITLE` | Окружение, debug, заголовок приложения |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB` | Подключение приложения к PostgreSQL |
+| `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` | Redis broker / результаты (раздельные DB 0/1 по умолчанию) |
+| `CELERY_TASK_DEFAULT_QUEUE` | Очередь, по умолчанию `scripts` |
+| `SENTRY_ENABLED`, `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_TRACES_SAMPLE_RATE`, `SENTRY_RELEASE` | Необязательный Sentry; при включении нужен DSN |
 
-```bash
-cd /srv/scripter
-make be
-```
+В Docker используйте внутренние адреса `db:5432` и `redis:6379`. При запуске
+на хосте найдите опубликованные порты; Redis в текущем infra Compose не
+публикует host порт. Для локального worker нужен отдельно доступный Redis,
+не используйте внутреннее Docker DNS имя с хоста. `.docker-compose/.env`
+настраивает инфраструктуру (`POSTGRES_NAME` преобразуется в `POSTGRES_DB`
+контейнера); backend `.env` — отдельный источник параметров приложения.
+Подробности безопасного [подключения к БД](../../docs/instructions/smoke.md).
 
-Перед запуском настройте `services/backend/.env`, запустите инфраструктуру через `make infra`
-и соберите образы через `make be-build`.
-API доступен на `http://localhost:8010`, Swagger — на `http://localhost:8010/docs`.
-Каталог `services/backend/src` подключён как bind mount. В Docker Compose включён Uvicorn
-с `--reload --reload-dir /app/src`: изменения Python-файлов в `src` автоматически
-перезапускают приложение без пересборки образа. Команда в Dockerfile остаётся без autoreload.
-При изменении зависимостей пересоберите образы через `make be-build` и выполните `make be`.
+При доступной инфраструктуре из этой директории:
 
-## Локальная разработка
-
-```bash
-cp .env.example .env
-uv sync
-docker compose up -d db
+```sh
 uv run alembic -c src/alembic.ini upgrade head
 uv run uvicorn main:app --app-dir src --reload
+PYTHONPATH=src uv run celery -A utils.celery_app:celery_app worker --loglevel=info --concurrency=2
 ```
 
-```bash
-make format
-make lint
-make test
-```
+API и worker — разные долгоживущие процессы (последняя команда — в другом
+терминале). Миграции нужны при изменениях схемы БД, а не для создания реестра
+запусков. В Docker используйте корневые `make infra`, `make build`, `make be`;
+перезапуск worker — `make be-worker-restart`.
+Файлы скриптов должны быть доступны обоим процессам по одинаковым именам.
 
-## API
+## HTTP контракт
 
-| Метод | Путь | Назначение |
+| Операция | Успех | Инструкция |
 |---|---|---|
-| GET | `/health` | Healthcheck |
+| `GET /health` | 200 `{"status":"ok"}` | [Health](../../docs/instructions/api-health.md) |
+| `GET /scripts` | 200 массив метаданных | [Каталог](../../docs/instructions/api-list-scripts.md) |
+| `POST /scripts/{script_name}/run` | 202 `ScriptRunOutDto` | [Запуск](../../docs/instructions/api-run-script.md) |
+| `GET /scripts/{script_name}/runs/{task_id}` | 200 `ScriptRunOutDto` | [Результат](../../docs/instructions/api-script-result.md) |
 
-Пакеты `api`, `core`, `depends`, `models` и `repositories` оставлены как точки расширения для новых бизнес-фич.
+В обработанных ошибках одно поле — строковый `detail`. `ClientError` (400) и
+`NotFoundError` (404) передают безопасное сообщение из места `raise` без изменений.
+Некорректные UUID/метод/скрипт, известные сбои очереди/хранилища результатов и
+FAILURE/REVOKED дают 400. Неизвестный маршрут — 404 `{"detail":"Ресурс не найден"}`.
+Неожиданная ошибка — 500 `{"detail":"На сервере произошла ошибка"}`, без
+исходного исключения и traceback при любом `DEBUG`. OpenAPI описывает 400/404/500
+без автоответа 422. Health не проверяет worker/БД/Redis.
 
-Sentry включается через `SENTRY_ENABLED=true` и `SENTRY_DSN`. Prometheus в шаблон не входит.
+`ScriptRunOutDto`: `task_id`, `script_name` (имя файла с `.py`), `started_at`,
+`finished_at`, `result` (JSON mapping). Времена UTC; при постановке оба null,
+результат `{}`. Дождитесь `finished_at`: 202 не подтверждает успех выполнения.
+Результаты хранятся 24 часа; неизвестный/истёкший UUID имеет PENDING,
+200 с null временами и `{}`, не 404 и не доказательство существования задачи.
+
+## Тесты и расширение
+
+После реализации из корня обязательны по порядку `make format`, `make lint`,
+`make test`; из backend — одноимённые цели. Выполнение согласуйте с владельцем
+write scope, команды не запускают параллельно чужим правкам.
+`make test` запускает только unit/in-process API без инфраструктуры и секретов;
+обязательный критерий >=90% строк всего `src` задаётся pytest/coverage, не Makefile.
+Не повышайте процент через omit исходников. Fake границы заменяют БД/Redis/Celery.
+`make test-infra` существует только внутри backend; smoke выполняется отдельно
+по [инструкции](../../docs/instructions/smoke.md). Описанный критерий
+не является отчётом о прохождении тестов: результаты хранятся в brief.
+
+`make format` изменяет код, `make lint` — mypy/flake8. После format проверьте
+diff и контрольные суммы пользовательских gitignored scripts (Git их не покажет):
+вне-scope изменения передайте владельцу или согласуйте изоляцию нужных путей,
+не откатывайте чужую dirty базу и не пропускайте форматирование.
+Дополнительно, без изменения файлов: `uv run ruff check .` и
+`uv run ruff format --check .`; они не заменяют обязательный `make format`.
+
+[Новый скрипт](../../docs/instructions/scripts.md) не требует правки API.
+`src/scripts/*` игнорируется Git, исключение — `base_*`; демонстрационные
+локальные файлы не гарантированы после clone. `seed_mock*.sql` тоже игнорируются.
+Для коробочного функционала расширяйте core/протоколы/адаптеры с тестами;
+не коммитьте пользовательские скрипты или credentials через `git add -f`.

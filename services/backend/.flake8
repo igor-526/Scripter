@@ -5,4 +5,4 @@ exclude =
     .venv,
     __pycache__,
     src/migration/versions
-ignore = E203,E704
+ignore = E203,E704,W503

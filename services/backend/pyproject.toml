@@ -7,6 +7,7 @@ requires-python = ">=3.14,<3.15"
 dependencies = [
     "alembic>=1.20.1",
     "asyncpg>=0.32.0",
+    "celery[redis]>=5.7.0",
     "fastapi>=0.167.0",
     "flake8>=7.5.0",
     "pydantic-settings>=2.16.4",
@@ -18,10 +19,12 @@ dependencies = [
 [dependency-groups]
 dev = [
     "basedpyright>=1.40.2",
+    "celery-types>=0.26.0",
     "httpx2>=2.18.1",
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.0.0",
     "ruff>=0.17.7",
 ]
 
@@ -29,7 +32,7 @@ dev = [
 pythonpath = ["src"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-addopts = "--strict-markers"
+addopts = "--strict-markers --cov=src --cov-report=term-missing --cov-fail-under=90"
 markers = [
     "infrastructure: requires local infrastructure, another service, an external provider, or secrets",
 ]

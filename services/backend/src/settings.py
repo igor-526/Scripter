@@ -4,7 +4,17 @@ from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+class CelerySettings(BaseSettings):
+    broker_url: str = "redis://localhost:6379/0"
+    result_backend: str = "redis://localhost:6379/1"
+    task_default_queue: str = "scripts"
+
+    model_config = SettingsConfigDict(env_file=".env", env_prefix="CELERY_", extra="ignore")
+
+
 class Settings(BaseSettings):
+    celery: CelerySettings = Field(default_factory=CelerySettings)
+
     environment: str = Field(default="development", alias="ENVIRONMENT")
     debug: bool = Field(default=True, alias="DEBUG")
     app_title: str = Field(default="FastAPI Template", alias="APP_TITLE")

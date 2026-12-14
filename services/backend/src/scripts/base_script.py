@@ -1,4 +1,9 @@
-class BaseScript:
+from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from typing import Any
+
+
+class BaseScript(ABC):
     script_name: str
     description: str | None
 
@@ -6,5 +11,5 @@ class BaseScript:
         self.script_name = script_name
         self.description = description
 
-    def run(self) -> None:
-        pass
+    @abstractmethod
+    def run(self) -> Mapping[str, Any]: ...
